@@ -1,4 +1,3 @@
-
 const axios = require('axios')
 const https = require('https')
 const crypto = require('crypto')
@@ -53,6 +52,16 @@ module.exports = function (app) {
     return match ? match[1] : null
   }
 
+  function slugify(text) {
+    return String(text || 'audio')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9-_ ]/g, '')
+      .trim()
+      .replace(/\s+/g, '-')
+      .slice(0, 100) || 'audio'
+  }
+
   function getSize(format) {
     return Number(
       format.contentLength ||
@@ -62,14 +71,14 @@ module.exports = function (app) {
     )
   }
 
-  async function checkAudio(url) {
+  async function checkAudio(url, headers = HEADERS) {
     try {
       const response = await axios.get(url, {
         responseType: 'stream',
         httpsAgent: agent,
         timeout: 15000,
         headers: {
-          ...HEADERS,
+          ...headers,
           Range: 'bytes=0-0'
         },
         validateStatus: () => true
@@ -212,7 +221,6 @@ module.exports = function (app) {
       }
     }
 
-    // Si no existe MP3, intenta M4A
     if (!backupUrl && m4a) {
       const m4aView = await preparar(
         'm4a:' + m4a.formatId,
@@ -242,7 +250,8 @@ module.exports = function (app) {
       type,
       bitrate,
       title: meta.title || 'YouTube Audio',
-      source: 'ytdownloader.tech'
+      source: 'ytdownloader.tech',
+      headers: YT_HEADERS
     }
   }
 
@@ -269,7 +278,6 @@ module.exports = function (app) {
         })
       }
 
-      // Primera fuente: RapidAPI
       const response = await axios.get(API, {
         params: { id },
         headers: {
@@ -314,16 +322,16 @@ module.exports = function (app) {
         quality: format.audioQuality || null,
         bitrate: format.bitrate || null,
         itag: format.itag,
-        source: 'RapidAPI'
+        source: 'RapidAPI',
+        headers: HEADERS
       }
 
-      let check = await checkAudio(selected.url)
+      let check = await checkAudio(selected.url, selected.headers)
 
-      // Si RapidAPI devuelve 403, cambia a ytdownloader
       if (check.code === 403) {
         try {
           const backup = await getBackupAudio(url)
-          const backupCheck = await checkAudio(backup.url)
+          const backupCheck = await checkAudio(backup.url, backup.headers)
 
           if (!backupCheck.available) {
             throw new Error(
@@ -368,6 +376,9 @@ module.exports = function (app) {
       }
 
       const size = selected.size || check.size || 0
+      const title = data.title || selected.title || 'YouTube Audio'
+      const extension = selected.type?.includes('webm') ? 'webm' : 'm4a'
+      const fileName = `${slugify(title)}.${extension}`
       const token = crypto.randomBytes(18).toString('hex')
 
       tokens.set(token, {
@@ -375,8 +386,9 @@ module.exports = function (app) {
         size,
         range: check.range,
         type: selected.type,
-        title: data.title || selected.title || 'YouTube Audio',
-        source: selected.source
+        title,
+        source: selected.source,
+        headers: selected.headers
       })
 
       setTimeout(() => tokens.delete(token), 30 * 60 * 1000)
@@ -385,7 +397,7 @@ module.exports = function (app) {
         status: true,
         creator: "Nexu's Light",
         available: true,
-        title: data.title || selected.title || 'YouTube Audio',
+        title,
         format: selected.type,
         quality: selected.quality,
         bitrate: selected.bitrate || null,
@@ -394,7 +406,7 @@ module.exports = function (app) {
         size_bytes: size || null,
         size_label: ukuran(size),
         connections: check.range && size ? CONNECTIONS : 1,
-        download: `${req.protocol}://${req.get('host')}/stream/${token}`
+        download: `${req.protocol}://${req.get('host')}/stream/audio/${encodeURIComponent(fileName)}?token=${token}`
       })
 
     } catch (error) {
@@ -407,8 +419,8 @@ module.exports = function (app) {
     }
   })
 
-  app.get('/stream/:token', async (req, res) => {
-    const item = tokens.get(req.params.token)
+  app.get('/stream/audio/:filename', async (req, res) => {
+    const item = tokens.get(req.query.token)
 
     if (!item) {
       return res.status(404).json({
@@ -419,8 +431,8 @@ module.exports = function (app) {
     }
 
     const size = item.size
+    const headers = item.headers || HEADERS
 
-    // Si el origen no admite rangos, transmite directamente
     if (!size || !item.range) {
       try {
         const response = await axios.get(item.url, {
@@ -428,7 +440,7 @@ module.exports = function (app) {
           httpsAgent: agent,
           timeout: 60000,
           headers: {
-            ...HEADERS,
+            ...headers,
             ...(req.headers.range ? { Range: req.headers.range } : {})
           },
           validateStatus: () => true
@@ -446,6 +458,7 @@ module.exports = function (app) {
 
         res.status(response.status)
         res.setHeader('Content-Type', item.type)
+        res.setHeader('Content-Disposition', `inline; filename="${item.title.replace(/["\\]/g, '')}.m4a"`)
         res.setHeader('Accept-Ranges', item.range ? 'bytes' : 'none')
 
         if (response.headers['content-length']) {
@@ -510,7 +523,7 @@ module.exports = function (app) {
             httpsAgent: agent,
             timeout: 60000,
             headers: {
-              ...HEADERS,
+              ...headers,
               Range: `bytes=${r.from}-${r.to}`
             },
             validateStatus: () => true
@@ -531,6 +544,7 @@ module.exports = function (app) {
       res.setHeader('Content-Type', item.type)
       res.setHeader('Accept-Ranges', 'bytes')
       res.setHeader('Content-Length', total)
+      res.setHeader('Content-Disposition', `inline; filename="${item.title.replace(/["\\]/g, '')}.m4a"`)
 
       if (range) {
         res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`)
