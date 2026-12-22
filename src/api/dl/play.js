@@ -1,179 +1,261 @@
 
 const axios = require('axios')
-const fs = require('node:fs')
-const path = require('node:path')
-const http = require('node:http')
-const https = require('node:https')
+const https = require('https')
+const crypto = require('crypto')
 
 module.exports = function (app) {
   const API = 'https://ytstream-download-youtube-videos.p.rapidapi.com/dl'
   const API_KEY = '6fabfe3ba0msha10853256d5c5f9p1c1247jsnf1625ea46cb6'
+  const HOST = 'ytstream-download-youtube-videos.p.rapidapi.com'
+  const ASAL = 'https://ytdownloader.tech'
 
-  const TMP = path.join(process.cwd(), 'tmp_ytstream')
+  const tokens = new Map()
+  const CONNECTIONS = 8
 
-  if (!fs.existsSync(TMP)) {
-    fs.mkdirSync(TMP, { recursive: true })
-  }
-
-  const client = axios.create({
-    timeout: 300000,
-    maxContentLength: Infinity,
-    maxBodyLength: Infinity,
-    httpAgent: new http.Agent({ keepAlive: true, maxSockets: 64 }),
-    httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 64 }),
-    headers: {
-      'x-rapidapi-host': 'ytstream-download-youtube-videos.p.rapidapi.com',
-      'x-rapidapi-key': API_KEY
-    }
+  const agent = new https.Agent({
+    keepAlive: true,
+    maxSockets: 30
   })
 
-  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+  const HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+    'Accept': '*/*',
+    'Referer': 'https://www.youtube.com/'
+  }
 
-  function getId(input) {
+  const YT_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Mobile Safari/537.36',
+    'Accept': '*/*',
+    'Accept-Language': 'id-ID,id;q=0.9',
+    'Sec-Ch-Ua': '"Chromium";v="147", "Not.A/Brand";v="8"',
+    'Sec-Ch-Ua-Mobile': '?1',
+    'Sec-Ch-Ua-Platform': '"Android"',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'same-origin',
+    'Origin': ASAL,
+    'Referer': ASAL + '/'
+  }
+
+  const tidur = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+  function ukuran(bytes) {
+    if (!bytes) return null
+    return bytes >= 1e9
+      ? (bytes / 1e9).toFixed(2) + ' GB'
+      : (bytes / 1e6).toFixed(2) + ' MB'
+  }
+
+  function getId(url) {
+    const match = String(url).match(
+      /(?:youtube\.com\/(?:watch\?.*v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+    )
+    return match ? match[1] : null
+  }
+
+  function getSize(format) {
+    return Number(
+      format.contentLength ||
+      format.content_length ||
+      format.clen ||
+      0
+    )
+  }
+
+  async function checkAudio(url) {
     try {
-      const u = new URL(input)
-      const id = u.hostname === 'youtu.be'
-        ? u.pathname.slice(1)
-        : u.searchParams.get('v') || u.pathname.split('/').filter(Boolean).pop()
-
-      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null
-    } catch {
-      return /^[A-Za-z0-9_-]{11}$/.test(input) ? input : null
-    }
-  }
-
-  function safeName(name) {
-    return String(name || 'video')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .replace(/_+/g, '_')
-      .slice(0, 70) || 'video'
-  }
-
-  function getExtension(mime, type) {
-    const m = String(mime || '').toLowerCase()
-
-    if (m.includes('webm')) return 'webm'
-    if (m.includes('mp4') && m.startsWith('audio/')) return 'm4a'
-    if (m.includes('mpeg')) return 'mp3'
-    if (m.includes('ogg')) return 'ogg'
-    if (m.includes('audio/')) return 'm4a'
-
-    return 'mp4'
-  }
-
-  async function getFormats(id) {
-    const { data } = await client.get(API, {
-      params: { id }
-    })
-
-    if (data.status !== 'OK') {
-      throw new Error(JSON.stringify(data).slice(0, 500))
-    }
-
-    const list = []
-
-    for (const f of data.formats || []) {
-      list.push({
-        tipo: 'VIDEO+AUDIO',
-        label: f.qualityLabel,
-        itag: f.itag,
-        w: f.width,
-        h: f.height,
-        mime: f.mimeType,
-        size: f.contentLength || '?',
-        fps: f.fps,
-        url: f.url
+      const response = await axios.get(url, {
+        responseType: 'stream',
+        httpsAgent: agent,
+        timeout: 15000,
+        headers: {
+          ...HEADERS,
+          Range: 'bytes=0-0'
+        },
+        validateStatus: () => true
       })
-    }
 
-    for (const f of data.adaptiveFormats || []) {
-      const isAudio = (f.mimeType || '').startsWith('audio/')
+      const status = response.status
+      const contentRange = response.headers['content-range']
+      const contentLength = Number(response.headers['content-length'] || 0)
 
-      list.push({
-        tipo: isAudio ? 'SOLO AUDIO' : 'SOLO VIDEO',
-        label: isAudio ? `Audio ${f.itag}` : f.qualityLabel,
-        itag: f.itag,
-        w: f.width || 0,
-        h: f.height || 0,
-        mime: f.mimeType,
-        size: f.contentLength || '?',
-        fps: f.fps || '-',
-        url: f.url
-      })
-    }
-
-    const seen = new Set()
-
-    const uniq = list.filter(x => {
-      if (seen.has(x.itag)) return false
-      seen.add(x.itag)
-      return true
-    })
-
-    uniq.sort((a, b) => {
-      if (a.tipo !== b.tipo) {
-        return a.tipo === 'VIDEO+AUDIO' ? -1 : 1
-      }
-      return (b.h || 0) - (a.h || 0)
-    })
-
-    return { data, uniq }
-  }
-
-  async function downloadFile(url, dest) {
-    const response = await axios.get(url, {
-      responseType: 'stream',
-      timeout: 300000,
-      maxRedirects: 10,
-      maxContentLength: Infinity,
-      headers: {
-        'User-Agent': UA,
-        Accept: '*/*'
-      },
-      httpsAgent: new https.Agent({ keepAlive: true }),
-      httpAgent: new http.Agent({ keepAlive: true })
-    })
-
-    if (response.status < 200 || response.status >= 300) {
       response.data.destroy()
-      throw new Error(`Download HTTP ${response.status}`)
+
+      return {
+        available: status === 200 || status === 206,
+        range: status === 206 && !!contentRange,
+        code: status,
+        size: Number(contentRange?.split('/')[1]) || contentLength
+      }
+    } catch (error) {
+      return {
+        available: false,
+        range: false,
+        code: error.response?.status || 0,
+        size: 0,
+        message: error.message
+      }
     }
-
-    await new Promise((resolve, reject) => {
-      const writer = fs.createWriteStream(dest)
-
-      response.data.pipe(writer)
-
-      writer.on('finish', resolve)
-      writer.on('error', reject)
-      response.data.on('error', reject)
-    }).catch(err => {
-      if (fs.existsSync(dest)) fs.unlinkSync(dest)
-      throw err
-    })
-
-    const size = fs.statSync(dest).size
-
-    if (!size) {
-      fs.unlinkSync(dest)
-      throw new Error('Archivo vacío')
-    }
-
-    return size
   }
 
-  app.get('/download/ytstream', async (req, res) => {
-    let dest = null
+  // Respaldo ytdownloader.tech
+  async function getBackupAudio(url) {
+    let meta = null
 
+    for (let i = 0; i < 3 && !meta; i++) {
+      if (i) await tidur(i === 1 ? 2500 : 5000)
+
+      const response = await axios.post(
+        ASAL + '/api/resolve',
+        { url },
+        {
+          headers: {
+            ...YT_HEADERS,
+            'Content-Type': 'application/json'
+          },
+          timeout: 60000,
+          validateStatus: () => true
+        }
+      )
+
+      if (response.status === 200 && response.data?.videoId) {
+        meta = response.data
+      } else if (response.status !== 503) {
+        throw new Error(
+          response.data?.error ||
+          `Ytdownloader resolve: HTTP ${response.status}`
+        )
+      }
+    }
+
+    if (!meta) {
+      throw new Error('Ytdownloader está ocupado o no pudo resolver el video')
+    }
+
+    const views = meta.prepared?.views || {}
+
+    async function preparar(prepKey, body, maxPoll = 16) {
+      const cached = views[prepKey]
+
+      if (cached && (cached.url || cached.saveUrl || cached.token)) {
+        return cached
+      }
+
+      const start = await axios.post(
+        ASAL + '/api/prepare',
+        body,
+        {
+          headers: {
+            ...YT_HEADERS,
+            'Content-Type': 'application/json'
+          },
+          timeout: 60000,
+          validateStatus: () => true
+        }
+      )
+
+      if (start.data?.status === 'ready') return start.data
+      if (!start.data?.job) return null
+
+      for (let i = 0; i < maxPoll; i++) {
+        await tidur(3000)
+
+        const poll = await axios.get(
+          ASAL + '/api/prepare?job=' + encodeURIComponent(start.data.job),
+          {
+            headers: YT_HEADERS,
+            timeout: 30000,
+            validateStatus: () => true
+          }
+        )
+
+        if (poll.status === 429) continue
+        if (poll.status === 404) return null
+
+        if (poll.data?.status === 'ready') {
+          return poll.data
+        }
+      }
+
+      return null
+    }
+
+    const audio = meta.mp3
+    const m4a = meta.m4a
+
+    let audioView = null
+    let backupUrl = null
+    let type = 'audio/mpeg'
+    let bitrate = 128
+
+    if (audio) {
+      audioView = await preparar(
+        'audio:' + audio.formatId,
+        {
+          videoId: meta.videoId,
+          formatId: audio.formatId,
+          media: 'audio',
+          title: meta.title,
+          artist: meta.channel
+        },
+        16
+      )
+
+      if (audioView?.token) {
+        backupUrl = ASAL + '/api/mp3?token=' +
+          encodeURIComponent(audioView.token) +
+          '&bitrate=' + bitrate
+      } else if (audioView?.url) {
+        backupUrl = audioView.url
+      } else if (audioView?.saveUrl) {
+        backupUrl = ASAL + audioView.saveUrl
+      }
+    }
+
+    // Si no existe MP3, intenta M4A
+    if (!backupUrl && m4a) {
+      const m4aView = await preparar(
+        'm4a:' + m4a.formatId,
+        {
+          videoId: meta.videoId,
+          formatId: m4a.formatId,
+          media: 'm4a'
+        },
+        16
+      )
+
+      backupUrl = m4aView?.url ||
+        (m4aView?.saveUrl ? ASAL + m4aView.saveUrl : null)
+
+      if (backupUrl) {
+        type = 'audio/mp4'
+        bitrate = m4a.bitrateKbps || 128
+      }
+    }
+
+    if (!backupUrl) {
+      throw new Error('Ytdownloader no pudo preparar el audio')
+    }
+
+    return {
+      url: backupUrl,
+      type,
+      bitrate,
+      title: meta.title || 'YouTube Audio',
+      source: 'ytdownloader.tech'
+    }
+  }
+
+  app.get('/download/mp3', async (req, res) => {
     try {
-      const { url, sel } = req.query
+      const { url } = req.query
+      const sel = Math.max(1, Number(req.query.sel || 20))
 
       if (!url) {
         return res.status(400).json({
           status: false,
-          message: 'Falta el parámetro ?url='
+          creator: "Nexu's Light",
+          message: 'Falta el parámetro url'
         })
       }
 
@@ -182,194 +264,301 @@ module.exports = function (app) {
       if (!id) {
         return res.status(400).json({
           status: false,
+          creator: "Nexu's Light",
           message: 'URL de YouTube inválida'
         })
       }
 
-      const { data, uniq } = await getFormats(id)
+      // Primera fuente: RapidAPI
+      const response = await axios.get(API, {
+        params: { id },
+        headers: {
+          'x-rapidapi-key': API_KEY,
+          'x-rapidapi-host': HOST
+        },
+        timeout: 30000
+      })
 
-      if (!sel || Number(sel) === 0) {
+      const data = response.data
+
+      const formats = [
+        ...(data.formats || []),
+        ...(data.adaptiveFormats || [])
+      ]
+
+      const unique = [
+        ...new Map(formats.map(f => [f.itag, f])).values()
+      ]
+
+      const audioFormats = unique.filter(f =>
+        f.url &&
+        f.mimeType &&
+        f.mimeType.includes('audio/')
+      )
+
+      if (!audioFormats.length) {
+        return res.status(404).json({
+          status: false,
+          creator: "Nexu's Light",
+          available: false,
+          message: 'No hay formatos de audio disponibles'
+        })
+      }
+
+      const format = audioFormats[sel - 1] || audioFormats[0]
+
+      let selected = {
+        url: format.url,
+        size: getSize(format),
+        type: format.mimeType,
+        quality: format.audioQuality || null,
+        bitrate: format.bitrate || null,
+        itag: format.itag,
+        source: 'RapidAPI'
+      }
+
+      let check = await checkAudio(selected.url)
+
+      // Si RapidAPI devuelve 403, cambia a ytdownloader
+      if (check.code === 403) {
+        try {
+          const backup = await getBackupAudio(url)
+          const backupCheck = await checkAudio(backup.url)
+
+          if (!backupCheck.available) {
+            throw new Error(
+              `El respaldo también falló: HTTP ${backupCheck.code}`
+            )
+          }
+
+          selected = {
+            ...backup,
+            size: backupCheck.size,
+            range: backupCheck.range,
+            itag: null,
+            quality: backup.bitrate + ' kbps'
+          }
+
+          check = backupCheck
+
+        } catch (backupError) {
+          return res.json({
+            status: true,
+            creator: "Nexu's Light",
+            available: false,
+            title: data.title || 'YouTube Audio',
+            source: 'ytdownloader.tech',
+            code: 403,
+            message: backupError.message
+          })
+        }
+      }
+
+      if (!check.available) {
         return res.json({
           status: true,
-          id: data.id,
-          title: data.title,
-          channelTitle: data.channelTitle,
-          lengthSeconds: data.lengthSeconds,
-          total: uniq.length,
-          qualities: uniq.map((q, i) => ({
-            numero: i + 1,
-            label: q.label,
-            tipo: q.tipo,
-            itag: q.itag,
-            mimeType: q.mime,
-            width: q.w,
-            height: q.h,
-            fps: q.fps,
-            size: q.size,
-            sizeMB: q.size !== '?' ? (Number(q.size) / 1024 / 1024).toFixed(2) : null
-          }))
+          creator: "Nexu's Light",
+          available: false,
+          title: data.title || 'YouTube Audio',
+          format: selected.type,
+          itag: selected.itag,
+          code: check.code,
+          message: check.message || `Audio no disponible: HTTP ${check.code}`
         })
       }
 
-      const selected = Number(sel)
+      const size = selected.size || check.size || 0
+      const token = crypto.randomBytes(18).toString('hex')
 
-      if (!Number.isInteger(selected) || selected < 1 || selected > uniq.length) {
-        return res.status(400).json({
-          status: false,
-          message: `Calidad no disponible. Selecciona del 1 al ${uniq.length}`
-        })
-      }
-
-      const chosen = uniq[selected - 1]
-      const start = Date.now()
-
-      const ext = getExtension(chosen.mime, chosen.tipo)
-      const filename = `${safeName(data.title)}_${id}_${chosen.itag}.${ext}`
-
-      dest = path.join(TMP, filename)
-
-      const size = await downloadFile(chosen.url, dest)
-
-      const payload = {
-        id: data.id,
-        title: data.title,
-        channelTitle: data.channelTitle,
-        lengthSeconds: data.lengthSeconds,
-        numero: selected,
-        label: chosen.label,
-        tipo: chosen.tipo,
-        itag: chosen.itag,
-        mimeType: chosen.mime,
-        width: chosen.w,
-        height: chosen.h,
-        fps: chosen.fps,
+      tokens.set(token, {
+        url: selected.url,
         size,
-        sizeMB: (size / 1024 / 1024).toFixed(2),
-        filename,
-        duration_ms: Date.now() - start,
-        dl: `${req.protocol}://${req.get('host')}/ytstream/${encodeURIComponent(filename)}`
-      }
+        range: check.range,
+        type: selected.type,
+        title: data.title || selected.title || 'YouTube Audio',
+        source: selected.source
+      })
+
+      setTimeout(() => tokens.delete(token), 30 * 60 * 1000)
 
       return res.json({
         status: true,
         creator: "Nexu's Light",
-        data: payload
+        available: true,
+        title: data.title || selected.title || 'YouTube Audio',
+        format: selected.type,
+        quality: selected.quality,
+        bitrate: selected.bitrate || null,
+        itag: selected.itag,
+        source: selected.source,
+        size_bytes: size || null,
+        size_label: ukuran(size),
+        connections: check.range && size ? CONNECTIONS : 1,
+        download: `${req.protocol}://${req.get('host')}/stream/${token}`
       })
 
-    } catch (e) {
-      if (dest && fs.existsSync(dest)) {
-        fs.unlinkSync(dest)
-      }
-
+    } catch (error) {
       return res.status(500).json({
         status: false,
         creator: "Nexu's Light",
-        message: e.message
+        available: false,
+        message: error.response?.data || error.message
       })
     }
   })
 
-  app.get('/ytstream/:file', (req, res) => {
-    try {
-      const file = path.basename(req.params.file)
-      const fp = path.join(TMP, file)
+  app.get('/stream/:token', async (req, res) => {
+    const item = tokens.get(req.params.token)
 
-      if (!fs.existsSync(fp)) {
-        return res.status(404).json({
-          status: false,
-          message: 'Archivo no encontrado'
+    if (!item) {
+      return res.status(404).json({
+        status: false,
+        available: false,
+        message: 'Enlace expirado o inválido'
+      })
+    }
+
+    const size = item.size
+
+    // Si el origen no admite rangos, transmite directamente
+    if (!size || !item.range) {
+      try {
+        const response = await axios.get(item.url, {
+          responseType: 'stream',
+          httpsAgent: agent,
+          timeout: 60000,
+          headers: {
+            ...HEADERS,
+            ...(req.headers.range ? { Range: req.headers.range } : {})
+          },
+          validateStatus: () => true
         })
+
+        if (response.status !== 200 && response.status !== 206) {
+          response.data.destroy()
+
+          return res.status(response.status).json({
+            status: false,
+            available: false,
+            message: `Error del servidor de audio: ${response.status}`
+          })
+        }
+
+        res.status(response.status)
+        res.setHeader('Content-Type', item.type)
+        res.setHeader('Accept-Ranges', item.range ? 'bytes' : 'none')
+
+        if (response.headers['content-length']) {
+          res.setHeader('Content-Length', response.headers['content-length'])
+        }
+
+        if (response.headers['content-range']) {
+          res.setHeader('Content-Range', response.headers['content-range'])
+        }
+
+        response.data.pipe(res)
+
+      } catch (error) {
+        if (!res.headersSent) {
+          res.status(502).json({
+            status: false,
+            available: false,
+            message: error.message
+          })
+        }
       }
 
-      const stat = fs.statSync(fp)
-      const ext = path.extname(file).slice(1).toLowerCase()
+      return
+    }
 
-      const mimeTypes = {
-        mp4: 'video/mp4',
-        webm: 'video/webm',
-        m4a: 'audio/mp4',
-        mp3: 'audio/mpeg',
-        ogg: 'audio/ogg'
+    let start = 0
+    let end = size - 1
+
+    const range = req.headers.range
+
+    if (range) {
+      const match = range.match(/bytes=(\d*)-(\d*)/)
+
+      if (!match) return res.status(416).end()
+
+      if (match[1]) start = Number(match[1])
+      if (match[2]) end = Number(match[2])
+
+      if (start >= size || end >= size || start > end) {
+        return res.status(416).end()
       }
+    }
 
-      res.setHeader('Content-Type', mimeTypes[ext] || 'application/octet-stream')
+    const total = end - start + 1
+    const chunkSize = Math.ceil(total / CONNECTIONS)
+    const ranges = []
+
+    for (let i = 0; i < CONNECTIONS; i++) {
+      const from = start + i * chunkSize
+      const to = Math.min(from + chunkSize - 1, end)
+
+      if (from <= end) ranges.push({ from, to })
+    }
+
+    const streams = []
+
+    try {
+      const requests = await Promise.all(
+        ranges.map(async r => {
+          const response = await axios.get(item.url, {
+            responseType: 'stream',
+            httpsAgent: agent,
+            timeout: 60000,
+            headers: {
+              ...HEADERS,
+              Range: `bytes=${r.from}-${r.to}`
+            },
+            validateStatus: () => true
+          })
+
+          if (response.status !== 206) {
+            response.data.destroy()
+            throw new Error(`Error de audio: HTTP ${response.status}`)
+          }
+
+          return response.data
+        })
+      )
+
+      streams.push(...requests)
+
+      res.status(range ? 206 : 200)
+      res.setHeader('Content-Type', item.type)
       res.setHeader('Accept-Ranges', 'bytes')
-      res.setHeader('Content-Disposition', `inline; filename="${file}"`)
-      res.setHeader('Cache-Control', 'public, max-age=3600')
-
-      const range = req.headers.range
+      res.setHeader('Content-Length', total)
 
       if (range) {
-        const match = range.match(/^bytes=(\d*)-(\d*)$/)
-
-        if (!match || (!match[1] && !match[2])) {
-          res.setHeader('Content-Range', `bytes */${stat.size}`)
-          return res.status(416).end()
-        }
-
-        let start
-        let end
-
-        if (!match[1]) {
-          const suffix = Number(match[2])
-          if (!Number.isSafeInteger(suffix) || suffix <= 0) {
-            res.setHeader('Content-Range', `bytes */${stat.size}`)
-            return res.status(416).end()
-          }
-          start = Math.max(0, stat.size - suffix)
-          end = stat.size - 1
-        } else {
-          start = Number(match[1])
-          end = match[2] ? Number(match[2]) : stat.size - 1
-        }
-
-        if (
-          !Number.isSafeInteger(start) ||
-          !Number.isSafeInteger(end) ||
-          start < 0 ||
-          end < start ||
-          start >= stat.size
-        ) {
-          res.setHeader('Content-Range', `bytes */${stat.size}`)
-          return res.status(416).end()
-        }
-
-        end = Math.min(end, stat.size - 1)
-
-        res.status(206)
-        res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`)
-        res.setHeader('Content-Length', end - start + 1)
-
-        const stream = fs.createReadStream(fp, { start, end })
-
-        stream.on('error', () => {
-          if (!res.headersSent) res.status(500).end()
-          else res.destroy()
-        })
-
-        return stream.pipe(res)
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`)
       }
 
-      res.setHeader('Content-Length', stat.size)
+      for (const stream of streams) {
+        await new Promise((resolve, reject) => {
+          stream.on('error', reject)
+          stream.on('end', resolve)
+          stream.pipe(res, { end: false })
+        })
+      }
 
-      const stream = fs.createReadStream(fp)
+      res.end()
 
-      stream.on('error', () => {
-        if (!res.headersSent) res.status(500).end()
-        else res.destroy()
-      })
+    } catch (error) {
+      for (const stream of streams) stream.destroy()
 
-      return stream.pipe(res)
-
-    } catch (err) {
       if (!res.headersSent) {
-        return res.status(500).json({
+        res.status(502).json({
           status: false,
-          message: err.message
+          available: false,
+          creator: "Nexu's Light",
+          message: error.message
         })
+      } else {
+        res.destroy(error)
       }
-
-      res.destroy()
     }
   })
 }
