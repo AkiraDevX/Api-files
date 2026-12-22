@@ -44,6 +44,46 @@ const client = axios.create({
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+// ─── CACHE 1h ────────────────────────────────────────────────
+const CACHE_TTL = 60 * 60 * 1000 // 1 hora
+const cache = new Map() // key: id|format → { data, ts }
+
+function cacheGet(key) {
+  const entry = cache.get(key)
+  if (!entry) return null
+  if (Date.now() - entry.ts > CACHE_TTL) {
+    cache.delete(key)
+    return null
+  }
+  return entry.data
+}
+
+function cacheSet(key, data) {
+  cache.set(key, { data, ts: Date.now() })
+}
+
+// limpia entradas expiradas cada 10 min
+setInterval(() => {
+  const now = Date.now()
+  for (const [k, v] of cache) {
+    if (now - v.ts > CACHE_TTL) cache.delete(k)
+  }
+}, 10 * 60 * 1000).unref()
+
+function clearTmp(keepFilename = null) {
+  try {
+    for (const f of fs.readdirSync(TMP)) {
+      if (keepFilename && f === keepFilename) continue
+      const fp = path.join(TMP, f)
+      try {
+        const st = fs.statSync(fp)
+        if (st.isFile()) fs.unlinkSync(fp)
+      } catch {}
+    }
+  } catch {}
+}
+// ─────────────────────────────────────────────────────────────
+
 function parseUrl(url) {
   try {
     const u = new URL(url)
@@ -176,6 +216,26 @@ module.exports = function (app) {
         })
       }
 
+      // ─── CACHE 1h ───────────────────────────────────────
+      const cacheKey = `${id}|${selected.toLowerCase()}`
+      const cached = cacheGet(cacheKey)
+
+      if (cached) {
+        // si el archivo sigue en tmp, devolvemos cache
+        const cachedPath = path.join(TMP, cached.filename)
+        if (fs.existsSync(cachedPath)) {
+          return res.json({
+            status: true,
+            creator: "Nexu's Light",
+            cached: true,
+            data: cached
+          })
+        }
+        // si no existe el archivo, borramos cache y regeneramos
+        cache.delete(cacheKey)
+      }
+      // ────────────────────────────────────────────────────
+
       const ytUrl = `https://www.youtube.com/watch?v=${id}`
       const start = Date.now()
 
@@ -194,23 +254,32 @@ module.exports = function (app) {
       dest = path.join(TMP, filename)
       const size = await downloadFile(progress.download_url, dest)
 
+      // ─── limpiar tmp (dejando solo el archivo recién creado) ───
+      clearTmp(filename)
+      // ───────────────────────────────────────────────────────────
+
+      const payload = {
+        title,
+        id,
+        format: selected,
+        type,
+        quality,
+        extension: ext,
+        mimetype: getMime(selected),
+        size,
+        filename,
+        duration_ms: Date.now() - start,
+        thumbnail: init.thumbnail_url || init.info?.image || null,
+        dl: `${req.protocol}://${req.get('host')}/stream/${encodeURIComponent(filename)}`
+      }
+
+      // ─── guardar en cache 1h ───
+      cacheSet(cacheKey, payload)
+
       return res.json({
         status: true,
         creator: "Nexu's Light",
-        data: {
-          title,
-          id,
-          format: selected,
-          type,
-          quality,
-          extension: ext,
-          mimetype: getMime(selected),
-          size,
-          filename,
-          duration_ms: Date.now() - start,
-          thumbnail: init.thumbnail_url || init.info?.image || null,
-          dl: `${req.protocol}://${req.get('host')}/stream/${encodeURIComponent(filename)}`
-        }
+        data: payload
       })
 
     } catch (err) {
