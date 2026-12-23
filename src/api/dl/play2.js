@@ -43,13 +43,8 @@ module.exports = function (app) {
 
   function safeName(name) {
     return String(name || 'video')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
       .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 100) || 'video'
+      .slice(0, 90) || 'video'
   }
 
   function getSize(headers) {
@@ -249,12 +244,10 @@ module.exports = function (app) {
     if (result?.status === 'ready') return result
 
     let job = result?.job || result?.jobId || start?.job
-
     if (!job) {
       if (result?.token || result?.url || result?.downloadUrl || result?.saveUrl) {
         return result
       }
-
       throw new Error('ytdownloader no devolvió el trabajo de preparación')
     }
 
@@ -600,18 +593,10 @@ module.exports = function (app) {
 
       if (!stat.size) throw new Error('El MP4 generado está vacío')
 
-      const quality = chosen.label || `${chosen.height || 360}p`
-      const displayTitle = `${title} - ${quality}`
-      const fileName = `${safeName(title)}-${safeName(quality)}.mp4`
-
       tokens.set(token, {
         file: outputFile,
         size: stat.size,
         title,
-        quality,
-        displayTitle,
-        fileName,
-        source,
         expires: Date.now() + 30 * 60 * 1000
       })
 
@@ -620,24 +605,19 @@ module.exports = function (app) {
         available: true,
         creator: "Nexu's Light",
         source,
-        title: displayTitle,
-        original_title: title,
+        title,
         channel,
-        quality,
         selected: {
           numero: sel,
-          label: quality,
+          label: chosen.label,
           tipo: chosen.tipo,
           itag: chosen.itag,
           audio_itag: chosen.tipo === 'SOLO VIDEO' ? 140 : null
         },
-        format: 'video/mp4',
-        file_name: fileName,
         size_bytes: stat.size,
         size_label: sizeLabel(stat.size),
         connections: CONNECTIONS,
-        stream: `${req.protocol}://${req.get('host')}/stream/video/${encodeURIComponent(fileName)}?token=${token}`,
-        download: `${req.protocol}://${req.get('host')}/stream/video/${encodeURIComponent(fileName)}?token=${token}`
+        download: `${req.protocol}://${req.get('host')}/video/${token}`
       })
 
     } catch (e) {
@@ -655,15 +635,14 @@ module.exports = function (app) {
   })
 
   // =========================
-  // STREAM VIDEO CON RANGE
+  // STREAM CON RANGE
   // =========================
 
-  app.get('/stream/video/:filename', (req, res) => {
-    const token = req.query.token
-    const item = tokens.get(token)
+  app.get('/video/:token', (req, res) => {
+    const item = tokens.get(req.params.token)
 
     if (!item || item.expires < Date.now() || !fs.existsSync(item.file)) {
-      tokens.delete(token)
+      tokens.delete(req.params.token)
 
       return res.status(404).json({
         status: false,
@@ -678,7 +657,7 @@ module.exports = function (app) {
     res.setHeader('Content-Type', 'video/mp4')
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${item.fileName || 'video.mp4'}"`
+      `inline; filename="${safeName(item.title)}.mp4"`
     )
 
     if (range) {

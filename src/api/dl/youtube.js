@@ -226,7 +226,7 @@ module.exports = function (app) {
         if (fs.existsSync(cachedPath)) {
           return res.json({
             status: true,
-            creator: "Nexu's Light",
+            creator: "Nexu's Light (I'am Shadow)",
             cached: true,
             data: cached
           })
@@ -278,7 +278,7 @@ module.exports = function (app) {
 
       return res.json({
         status: true,
-        creator: "Nexu's Light",
+        creator: "Nexu's Light (I'am Shadow)",
         data: payload
       })
 
@@ -286,7 +286,7 @@ module.exports = function (app) {
       if (dest && fs.existsSync(dest)) fs.unlinkSync(dest)
       return res.status(500).json({
         status: false,
-        creator: "Nexu's Light",
+        creator: "Nexu's Light (I'am Shadow)",
         message: err.message || 'SaveNow falló'
       })
     }

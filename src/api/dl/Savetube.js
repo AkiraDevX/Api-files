@@ -454,7 +454,7 @@ module.exports = function (app) {
           filename,
           size,
           downloadUrl: resolved.url,
-          dl: `${req.protocol}://${req.get('host')}/stream/${encodeURIComponent(filename)}`,
+          dl: `${req.protocol}://${req.get('host')}/youtube/${encodeURIComponent(filename)}`,
           available: {
             audio: (info.audio_formats || []).map(f => String(f.quality)),
             video: (info.video_formats || []).map(f => String(f.quality))
@@ -484,7 +484,7 @@ module.exports = function (app) {
   })
 
   // STREAM PERSONALIZADO
-  app.get('/stream/:file', (req, res) => {
+  app.get('/youtube/:file', (req, res) => {
     try {
       const file = path.basename(req.params.file)
       const fp = path.join(TMP, file)
