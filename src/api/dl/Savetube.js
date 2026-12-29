@@ -1,11 +1,11 @@
-
-const dns = require('node:dns')
-const crypto = require('node:crypto')
-const fs = require('node:fs')
-const path = require('node:path')
-const axios = require('axios')
-const http = require('node:http')
-const https = require('node:https')
+// src/api/download/savetube.js
+import dns from 'node:dns'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import axios from 'axios'
+import http from 'node:http'
+import https from 'node:https'
 
 dns.setDefaultResultOrder('ipv4first')
 
@@ -360,7 +360,7 @@ async function downloadFile(url, dest) {
   return size
 }
 
-module.exports = function (app) {
+export default function (app) {
 
   app.get('/dl/savetube', async (req, res) => {
     let dest = null
@@ -371,7 +371,6 @@ module.exports = function (app) {
       if (!url) {
         return res.status(400).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'Falta el parámetro ?url='
         })
       }
@@ -385,7 +384,6 @@ module.exports = function (app) {
       if (!['audio', 'video'].includes(formatType)) {
         return res.status(400).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'Tipo inválido. Usa audio o video'
         })
       }
@@ -400,7 +398,6 @@ module.exports = function (app) {
       if (!selected) {
         return res.status(404).json({
           status: false,
-          creator: "Nexu's Light",
           message: `No hay formatos de ${formatType} disponibles`
         })
       }
@@ -437,7 +434,6 @@ module.exports = function (app) {
 
       return res.json({
         status: true,
-        creator: "Nexu's Light",
         data: {
           id: info.id || null,
           url: info.url || url,
@@ -477,7 +473,6 @@ module.exports = function (app) {
 
       return res.status(status).json({
         status: false,
-        creator: "Nexu's Light",
         message: err.message || 'SaveTube falló'
       })
     }
@@ -492,7 +487,6 @@ module.exports = function (app) {
       if (!fs.existsSync(fp)) {
         return res.status(404).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'Archivo no encontrado'
         })
       }
@@ -559,7 +553,6 @@ module.exports = function (app) {
     } catch (err) {
       return res.status(500).json({
         status: false,
-        creator: "Nexu's Light",
         message: err.message
       })
     }

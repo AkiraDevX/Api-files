@@ -1,9 +1,9 @@
 // src/api/download/savenow.js
-const axios = require('axios')
-const fs = require('node:fs')
-const path = require('node:path')
-const http = require('node:http')
-const https = require('node:https')
+import axios from 'axios'
+import fs from 'node:fs'
+import path from 'node:path'
+import http from 'node:http'
+import https from 'node:https'
 
 const BASE = 'https://p.savenow.to'
 const APIKEY = 'dfcb6d76f2f6a9894gjkege8a4ab232222'
@@ -17,7 +17,7 @@ const VIDEO_FORMATS = [
   '144', '240', '360', '480', '720',
   '1080', '1440', 'MOV360', 'MOV480',
   'MOV720', 'MOV1080', 'MOV1440',
-  '4k', '8k', 'mp44k', 'mp48k'
+  '4k', '8k'
 ]
 
 const FORMATS = [...AUDIO_FORMATS, ...VIDEO_FORMATS]
@@ -192,7 +192,7 @@ async function downloadFile(url, dest) {
   return size
 }
 
-module.exports = function (app) {
+export default function (app) {
 
   app.get('/api/dl/youtube', async (req, res) => {
     let dest = null
@@ -226,7 +226,6 @@ module.exports = function (app) {
         if (fs.existsSync(cachedPath)) {
           return res.json({
             status: true,
-            creator: "Nexu's Light (I'am Shadow)",
             cached: true,
             data: cached
           })
@@ -278,7 +277,6 @@ module.exports = function (app) {
 
       return res.json({
         status: true,
-        creator: "Nexu's Light (I'am Shadow)",
         data: payload
       })
 
@@ -286,7 +284,6 @@ module.exports = function (app) {
       if (dest && fs.existsSync(dest)) fs.unlinkSync(dest)
       return res.status(500).json({
         status: false,
-        creator: "Nexu's Light (I'am Shadow)",
         message: err.message || 'SaveNow falló'
       })
     }

@@ -1,8 +1,8 @@
 {
   "name": "💎 Nexus Cloud",
-  "version": "v3.5.0",
+  "version": "1.0.0",
   "description": "🍜 Konnichiwa, senpai! Welcome to Nexu's Light Cloud 𐚁",
-  "baseUrl": "https://",
+  "baseUrl": "",
   "header": {
     "status": "ONLINE",
     "imageSrc": "https://raw.githubusercontent.com/Dev-lxyz/upload/main/uploads/c4a7p.jpeg",
@@ -14,7 +14,7 @@
   },
   "apiSettings": {
     "count": "dev",
-    "creator": "★︎ ɪ'ᴍ sʜᴀᴅᴏᴡ (シャドウ)",
+    "creator": "I'am shadow",
     "key": "miku_sakura",
     "limit": 1500,
     "requireApikey": true,

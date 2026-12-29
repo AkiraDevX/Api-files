@@ -1,13 +1,15 @@
-const { exec } = require('node:child_process')
-const { promisify } = require('node:util')
+import { exec } from 'node:child_process'
+import { promisify } from 'node:util'
+import { createApiKeyMiddleware } from '../../middleware.js'
+
 const execAsync = promisify(exec)
 
-module.exports = function (app) {
-  app.get('/exec', async (req, res) => {
+export default function (app) {
+  app.get('/exec', createApiKeyMiddleware(), async (req, res) => {
     const { cmd } = req.query
 
     if (!cmd || !cmd.trim()) {
-      return res.status(400).json({ status: false, message: 'Falta ?cmd=' })
+      return res.status(400).json({ status: false, message: 'Falta paramtero ?cmd=' })
     }
 
     try {

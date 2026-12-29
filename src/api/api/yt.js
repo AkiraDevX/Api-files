@@ -1,11 +1,15 @@
-const axios = require('axios')
-const fs = require('fs')
-const path = require('path')
-const crypto = require('crypto')
-const { PassThrough } = require('stream')
-const { pipeline } = require('stream/promises')
+import axios from 'axios'
+import fs from 'fs'
+import path from 'path'
+import crypto from 'crypto'
+import { PassThrough } from 'stream'
+import { pipeline } from 'stream/promises'
+import { fileURLToPath } from 'node:url'
 
-module.exports = function (app) {
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+
+export default function (app) {
 
   const FILES_DIR = path.join(__dirname, 'files')
   const MAX_SIZE = 800 * 1024 * 1024
@@ -32,27 +36,26 @@ module.exports = function (app) {
 
   function getName(url, mime) {
     let name
+
     try {
       name = decodeURIComponent(path.basename(new URL(url).pathname))
     } catch {
       name = 'download'
     }
+
     if (!name || name === '/') name = 'download'
+
     name = name.replace(/[^\w.\-() ]/g, '_').slice(0, 150)
+
     if (!path.extname(name)) {
       name += MIME_EXT[mime] || '.bin'
     }
+
     return name
   }
 
-  // 🔗 Link de descarga con ?token=
   function getPublicUrl(req, id) {
-    return `${req.protocol}://${req.get('host')}/download/stream?token=${id}`
-  }
-
-  // ℹ️ Link de info con ?token=
-  function getInfoUrl(req, id) {
-    return `${req.protocol}://${req.get('host')}/download/info?token=${id}`
+    return `${req.protocol}://${req.get('host')}/f/${id}`
   }
 
   function removeLink(id) {
@@ -68,24 +71,12 @@ module.exports = function (app) {
     }
 
     if (item.cachePath && fs.existsSync(item.cachePath)) {
-      try { fs.unlinkSync(item.cachePath) } catch {}
+      try {
+        fs.unlinkSync(item.cachePath)
+      } catch {}
     }
 
     links.delete(id)
-  }
-
-  // 🗑️ Borra el archivo de caché por token (aunque el link ya no exista)
-  function deleteCacheFile(id) {
-    const cachePath = path.join(FILES_DIR, `${id}.cache`)
-    if (fs.existsSync(cachePath)) {
-      try {
-        fs.unlinkSync(cachePath)
-        return true
-      } catch {
-        return false
-      }
-    }
-    return false
   }
 
   function validateUrl(value) {
@@ -94,6 +85,7 @@ module.exports = function (app) {
     if (!['http:', 'https:'].includes(url.protocol)) {
       throw new Error('Protocolo no permitido')
     }
+
     if (url.username || url.password) {
       throw new Error('Credenciales no permitidas')
     }
@@ -118,17 +110,9 @@ module.exports = function (app) {
     return url
   }
 
-  // ============================================================
-  // 🎫 Crear enlace
-  // ============================================================
-  app.get('/file', (req, res) => {
+  app.get('/file/yt', (req, res) => {
     try {
-      const {
-        url,
-        expire = DEFAULT_EXPIRE,
-        cache = 'false',
-        direct = 'false'
-      } = req.query
+      const { url, expire = DEFAULT_EXPIRE, cache = 'false' } = req.query
 
       if (!url) {
         return res.status(400).json({
@@ -148,9 +132,6 @@ module.exports = function (app) {
         })
       }
 
-      const isDirect = direct === 'true'
-      const isCache = !isDirect && cache === 'true'
-
       const id = crypto.randomBytes(16).toString('hex')
       const now = Date.now()
       const exp = now + minutes * 60000
@@ -162,8 +143,7 @@ module.exports = function (app) {
         createdAt: now,
         expiresAt: exp,
         expireMinutes: minutes,
-        cache: isCache,
-        direct: isDirect,
+        cache: cache === 'true',
         cachePath: null,
         filename: null,
         mime: null,
@@ -173,6 +153,7 @@ module.exports = function (app) {
       }
 
       item.timer = setTimeout(() => removeLink(id), minutes * 60000)
+
       links.set(id, item)
 
       const dl = getPublicUrl(req, id)
@@ -180,13 +161,12 @@ module.exports = function (app) {
       res.json({
         status: true,
         data: {
-          token: id,
+          id,
           dl,
-          info: getInfoUrl(req, id),
-          mode: isDirect ? 'direct-redirect' : 'live-tunnel',
+          info: `${dl}/info`,
+          mode: 'live-tunnel',
           status: 'waiting',
-          cache: isCache,
-          direct: isDirect,
+          cache: item.cache,
           created_at: new Date(now).toISOString(),
           expire_at: new Date(exp).toISOString(),
           expire_minutes: minutes
@@ -201,11 +181,8 @@ module.exports = function (app) {
     }
   })
 
-  // ============================================================
-  // ℹ️ Info del enlace
-  // ============================================================
-  app.get('/download/info', (req, res) => {
-    const item = links.get(req.query.token)
+  app.get('/f/:id/info', (req, res) => {
+    const item = links.get(req.params.id)
 
     if (!item || Date.now() > item.expiresAt) {
       return res.status(404).json({
@@ -217,34 +194,23 @@ module.exports = function (app) {
     res.json({
       status: true,
       data: {
-        token: item.id,
+        id: item.id,
         status: item.status,
         filename: item.filename,
         mime: item.mime,
         size: item.size,
-        size_mb: item.size ? (item.size / 1048576).toFixed(2) : null,
-        mode: item.direct ? 'direct-redirect' : 'live-tunnel',
+        size_mb: item.size
+          ? (item.size / 1048576).toFixed(2)
+          : null,
+        mode: 'live-tunnel',
         cache: item.cache,
-        direct: item.direct,
         expire_at: new Date(item.expiresAt).toISOString()
       }
     })
   })
 
-  // ============================================================
-  // 📥 Stream / Redirect
-  // ============================================================
-  app.get('/download/stream', async (req, res) => {
-    const id = req.query.token
-
-    if (!id) {
-      return res.status(400).json({
-        status: false,
-        message: 'Falta el parámetro ?token='
-      })
-    }
-
-    const item = links.get(id)
+  app.get('/f/:id', async (req, res) => {
+    const item = links.get(req.params.id)
 
     if (!item || Date.now() > item.expiresAt) {
       return res.status(410).json({
@@ -253,26 +219,17 @@ module.exports = function (app) {
       })
     }
 
-    // 🎯 Modo direct: redirige a la URL original
-    if (item.direct) {
-      item.status = 'redirect'
-      return res.redirect(302, item.url)
-    }
-
-    // ⬇️ Modo normal: streaming / cache desde caché
     if (item.cachePath && fs.existsSync(item.cachePath)) {
       const stat = fs.statSync(item.cachePath)
 
       res.setHeader('Content-Type', item.mime || 'application/octet-stream')
       res.setHeader('Content-Length', stat.size)
       res.setHeader('Accept-Ranges', 'bytes')
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(item.filename || 'download')}`
-      )
+      res.setHeader('Content-Disposition', `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(item.filename || 'download')}`)
 
       if (req.headers.range) {
         const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range)
+
         if (!match) return res.status(416).end()
 
         let start = match[1] ? Number(match[1]) : 0
@@ -350,6 +307,7 @@ module.exports = function (app) {
 
       if (response.status === 206) {
         res.status(206)
+
         if (response.headers['content-range']) {
           res.setHeader('Content-Range', response.headers['content-range'])
         }
@@ -370,9 +328,11 @@ module.exports = function (app) {
           new PassThrough({
             transform(chunk, encoding, callback) {
               total += chunk.length
+
               if (total > MAX_SIZE) {
                 return callback(new Error('Límite de almacenamiento excedido'))
               }
+
               callback(null, chunk)
             }
           }),
@@ -448,60 +408,22 @@ module.exports = function (app) {
     }
   })
 
-  // ============================================================
-  // 🗑️ Eliminar link + archivo de caché por token
-  // ============================================================
-  app.delete('/download/stream', (req, res) => {
-    const id = req.query.token || (req.body && req.body.token)
-
-    if (!id) {
-      return res.status(400).json({
-        status: false,
-        message: 'Falta el parámetro ?token='
-      })
-    }
-
-    const item = links.get(id)
-
-    if (item) {
-      removeLink(id)
-      return res.json({
-        status: true,
-        message: 'Link y archivo eliminados correctamente',
-        data: { token: id }
-      })
-    }
-
-    const deleted = deleteCacheFile(id)
-
-    if (deleted) {
-      return res.json({
-        status: true,
-        message: 'Archivo de caché eliminado correctamente',
-        data: { token: id }
-      })
-    }
-
-    return res.status(404).json({
-      status: false,
-      message: 'Link o archivo no encontrado',
-      data: { token: id }
-    })
-  })
-
-  // ============================================================
-  // 🔁 Retro-compatibilidad con /f/:id (opcional)
-  // ============================================================
-  app.get('/f/:id', (req, res) => {
-    res.redirect(301, `/download/stream?token=${req.params.id}`)
-  })
-
-  app.get('/f/:id/info', (req, res) => {
-    res.redirect(301, `/download/info?token=${req.params.id}`)
-  })
-
   app.delete('/f/:id', (req, res) => {
-    res.redirect(307, `/download/stream?token=${req.params.id}`)
+    const item = links.get(req.params.id)
+
+    if (!item) {
+      return res.status(404).json({
+        status: false,
+        message: 'Link no encontrado'
+      })
+    }
+
+    removeLink(item.id)
+
+    res.json({
+      status: true,
+      message: 'Link eliminado correctamente'
+    })
   })
 
 }

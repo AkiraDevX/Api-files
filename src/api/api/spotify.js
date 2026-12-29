@@ -1,9 +1,13 @@
-const axios = require('axios')
-const fs = require('fs')
-const path = require('path')
-const crypto = require('crypto')
+import axios from 'axios'
+import fs from 'fs'
+import path from 'path'
+import crypto from 'crypto'
+import { fileURLToPath } from 'node:url'
 
-module.exports = function (app) {
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+
+export default function (app) {
 
   const FILES_DIR = path.join(__dirname, 'files')
   if (!fs.existsSync(FILES_DIR)) fs.mkdirSync(FILES_DIR, { recursive: true })
@@ -32,7 +36,6 @@ module.exports = function (app) {
 
     fs.writeFileSync(filePath, buffer)
 
-    // Auto-eliminar al expirar
     setTimeout(() => {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
     }, expireMinutes * 60 * 1000)
@@ -42,12 +45,10 @@ module.exports = function (app) {
     return { token, sig, sec, iv, exp, filename, ext, sizeMb }
   }
 
-  // ─── Servir archivo ───────────────────────────────────────
   app.get('/files/spotify/:token', (req, res) => {
     const { token } = req.params
     const { exp } = req.query
 
-    // Verificar expiración si viene el param
     if (exp && Date.now() > parseInt(exp)) {
       return res.status(410).json({ status: false, message: 'Link expirado' })
     }
@@ -62,14 +63,13 @@ module.exports = function (app) {
     res.sendFile(filePath)
   })
 
-  // ─── Upload desde URL ─────────────────────────────────────
   app.get('/files/spotify', async (req, res) => {
     try {
-      const { url, expire = 60 } = req.query
+      const { url, expire = 10 } = req.query
       if (!url) return res.json({ status: false, message: 'Falta parametro ?url=' })
 
       const result = await uploadFromUrl(url, parseInt(expire))
-  
+
       const dlUrl = `${req.protocol}://${req.get('host')}/files/spotify/${result.token}?exp=${result.exp}&sig=${result.sig}&sec=${result.sec}&iv=${result.iv}`
 
       res.json({

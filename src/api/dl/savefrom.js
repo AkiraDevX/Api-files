@@ -1,8 +1,7 @@
 // src/api/download/savefrom.js
-const crypto = require('node:crypto')
-const fs = require('node:fs')
-const vm = require('node:vm')
-const { Impit } = require('impit')
+import crypto from 'node:crypto'
+import vm from 'node:vm'
+import { Impit } from 'impit'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36'
 const ORIGIN = 'https://savefrom.co.id'
@@ -220,7 +219,7 @@ async function convertUrl(session, targetUrl) {
   return out
 }
 
-module.exports = function (app) {
+export default function (app) {
   // GET /dl/savefrom?url=https://...
   app.get('/dl/savefrom', async (req, res) => {
     try {

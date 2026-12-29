@@ -14,16 +14,15 @@ curl -X POST http://localhost:3000/api/files \
     ]
   }'
 */
-const axios = require("axios")
-const fs = require("fs")
-const path = require("path")
-const crypto = require("crypto")
+import axios from "axios"
+import fs from "fs"
+import path from "path"
+import crypto from "crypto"
 
-module.exports = function (app) {
+export default function (app) {
   const cache = new Map()
   const CACHE_TTL = 1000 * 60 * 2
 
-  // ENDPOINT GET - Subir archivo por URL con filename
   app.get("/api/files", async (req, res) => {
     try {
       const { url, filename } = req.query
@@ -35,7 +34,6 @@ module.exports = function (app) {
         })
       }
 
-      // Validar que sea URL válida
       try {
         new URL(url)
       } catch {
@@ -50,7 +48,6 @@ module.exports = function (app) {
         fs.mkdirSync(dir, { recursive: true })
       }
 
-      // Descargar archivo
       const response = await axios.get(url, {
         responseType: "arraybuffer",
         timeout: 60000,
@@ -59,10 +56,8 @@ module.exports = function (app) {
         }
       })
 
-      // Generar ID único
       const id = crypto.randomBytes(5).toString("hex")
 
-      // Obtener extensión
       let ext = ".bin"
       if (filename) {
         const match = filename.match(/\.[^.]+$/)
@@ -87,7 +82,6 @@ module.exports = function (app) {
       const filenameSave = `${id}${ext}`
       const filePath = path.join(dir, filenameSave)
 
-      // Guardar archivo
       fs.writeFileSync(filePath, response.data)
 
       const stats = fs.statSync(filePath)
@@ -113,7 +107,6 @@ module.exports = function (app) {
     }
   })
 
-  // ENDPOINT POST - Subir múltiples URLs
   app.post("/api/files", async (req, res) => {
     try {
       const { urls } = req.body
@@ -132,7 +125,7 @@ module.exports = function (app) {
         })
       }
 
-      if (urls.length > 20) {
+      if (urls.length > 10) {
         return res.status(400).json({
           status: false,
           error: "máximo 10 URLs por solicitud"
@@ -147,13 +140,11 @@ module.exports = function (app) {
       const results = []
       const errors = []
 
-      // Descargar en paralelo
       const downloads = urls.map(async (item) => {
         try {
           const urlToDownload = typeof item === "string" ? item : item.url
           const customFilename = typeof item === "object" ? item.filename : null
 
-          // Validar URL
           try {
             new URL(urlToDownload)
           } catch {
@@ -170,7 +161,6 @@ module.exports = function (app) {
 
           const id = crypto.randomBytes(5).toString("hex")
 
-          // Obtener extensión
           let ext = ".bin"
           if (customFilename) {
             const match = customFilename.match(/\.[^.]+$/)
@@ -237,7 +227,6 @@ module.exports = function (app) {
     }
   })
 
-  // ENDPOINT GET - Listar archivos
   app.get("/api/files/list", (req, res) => {
     try {
       const dir = path.join(process.cwd(), "files")
@@ -278,7 +267,6 @@ module.exports = function (app) {
     }
   })
 
-  // ENDPOINT DELETE - Eliminar archivo
   app.delete("/api/files/:id", (req, res) => {
     try {
       const dir = path.join(process.cwd(), "files")
@@ -308,7 +296,6 @@ module.exports = function (app) {
     }
   })
 
-  // ENDPOINT GET - Descargar archivo
   app.get("/files/:id", (req, res) => {
     try {
       const dir = path.join(process.cwd(), "files")

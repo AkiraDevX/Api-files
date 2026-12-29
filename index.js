@@ -1,9 +1,13 @@
-const express = require('express')
-const chalk = require('chalk')
-const fs = require('fs')
-const cors = require('cors')
-const path = require('path')
-const os = require('os')
+import express from 'express'
+import chalk from 'chalk'
+import fs from 'fs'
+import cors from 'cors'
+import path from 'path'
+import os from 'os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
 
 const app = express()
 const PORT = process.env.PORT || 3000
@@ -11,7 +15,6 @@ const PORT = process.env.PORT || 3000
 const uploadDir = path.join(process.cwd(), "files")
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true })
 
-// ── Limpieza automática de /files ──
 function clearFilesDir() {
   try {
     if (!fs.existsSync(uploadDir)) {
@@ -31,13 +34,13 @@ function clearFilesDir() {
     }
     console.log(chalk.yellow(`🧹 /files limpiado (${deleted} elemento(s) eliminado(s)) - ${new Date().toISOString()}`))
   } catch (err) {
-    console.error(chalk.red(`❌ Error al limpiar /files: ${err.message}`))
+    console.error(chalk.red(`Error al limpiar /files: ${err.message}`))
   }
 }
 
-// Limpiar al arrancar (opcional) y luego cada 2 minutos
+
 clearFilesDir()
-setInterval(clearFilesDir, 2 * 60 * 1000) // 2 minutos
+setInterval(clearFilesDir, 5 * 60 * 1000) // 2 minutos
 
 app.use("/files", express.static(uploadDir))
 app.enable("trust proxy")
@@ -72,7 +75,6 @@ function formatBytes(bytes) {
   }
 }
 
-// ── inyectar creator en todas las respuestas json ──
 app.use((req, res, next) => {
   const originalJson = res.json
   res.json = function (data) {
@@ -88,25 +90,25 @@ app.use((req, res, next) => {
   next()
 })
 
-// ── cargar rutas dinámicas ──
 let totalRoutes = 0
 const apiFolder = path.join(__dirname, './src/api')
 
 if (fs.existsSync(apiFolder)) {
-  fs.readdirSync(apiFolder).forEach(folder => {
+  for (const folder of fs.readdirSync(apiFolder)) {
     const folderPath = path.join(apiFolder, folder)
     if (fs.statSync(folderPath).isDirectory()) {
-      fs.readdirSync(folderPath).forEach(file => {
+      for (const file of fs.readdirSync(folderPath)) {
         if (path.extname(file) === '.js') {
-          require(path.join(folderPath, file))(app)
+          const mod = await import(pathToFileURL(path.join(folderPath, file)).href)
+          const route = mod.default || mod
+          route(app)
           totalRoutes++
         }
-      })
+      }
     }
-  })
+  }
 }
 
-// ── status endpoint ──
 app.get('/', (req, res) => {
   const startTime = process.hrtime.bigint()
   const uptimeSeconds = Math.floor((Date.now() - apiStartTime) / 1000)
@@ -117,8 +119,7 @@ app.get('/', (req, res) => {
   const usedMem = totalMem - freeMem
   const cpus = os.cpus()
   const loadAvg = os.loadavg()
-
-  // Calcular uso de CPU (aproximado)
+  
   let totalIdle = 0, totalTick = 0
   cpus.forEach(cpu => {
     for (const type in cpu.times) totalTick += cpu.times[type]
@@ -189,4 +190,4 @@ app.listen(PORT, () => {
   console.log(chalk.cyan(`🧹 Auto-limpieza de /files activa (cada 2 minutos)`))
 })
 
-module.exports = app
+export default app

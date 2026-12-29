@@ -1,12 +1,11 @@
-
 // src/api/download/cnv.js
-const axios = require('axios')
-const fs = require('node:fs')
-const path = require('node:path')
-const http = require('node:http')
-const https = require('node:https')
-const crypto = require('node:crypto')
-const { pipeline } = require('node:stream/promises')
+import axios from 'axios'
+import fs from 'node:fs'
+import path from 'node:path'
+import http from 'node:http'
+import https from 'node:https'
+import crypto from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
 
 const CNV = 'https://cnv.cx/v2'
 const FRAME = 'https://frame.y2meta-uk.com'
@@ -190,7 +189,7 @@ async function downloadFile(url, dest, format) {
   return stat.size
 }
 
-module.exports = function (app) {
+export default function (app) {
 
   app.get('/cnv.php', async (req, res) => {
     let dest = null
@@ -205,7 +204,6 @@ module.exports = function (app) {
       if (!url) {
         return res.status(400).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'Falta ?url='
         })
       }
@@ -215,7 +213,6 @@ module.exports = function (app) {
       if (!id) {
         return res.status(400).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'URL de YouTube inválida'
         })
       }
@@ -225,7 +222,6 @@ module.exports = function (app) {
       if (!['mp4', 'mp3'].includes(fmt)) {
         return res.status(400).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'Formato no disponible',
           available: ['mp4', 'mp3']
         })
@@ -242,7 +238,6 @@ module.exports = function (app) {
       if (!available.includes(q)) {
         return res.status(400).json({
           status: false,
-          creator: "Nexu's Light",
           message: `Calidad ${quality} no disponible`,
           available: available.map(x => fmt === 'mp4' ? `${x}p` : `${x}kbps`)
         })
@@ -257,7 +252,6 @@ module.exports = function (app) {
         if (fs.existsSync(fp)) {
           return res.json({
             status: true,
-            creator: "Nexu's Light",
             cached: true,
             data: {
               ...cached,
@@ -300,7 +294,6 @@ module.exports = function (app) {
 
       return res.json({
         status: true,
-        creator: "Nexu's Light",
         data: payload
       })
 
@@ -311,7 +304,6 @@ module.exports = function (app) {
 
       return res.status(500).json({
         status: false,
-        creator: "Nexu's Light",
         message: err.message || 'Error CNV'
       })
     }
@@ -325,7 +317,6 @@ module.exports = function (app) {
       if (!/^[a-f0-9]{24}$/.test(fileId)) {
         return res.status(400).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'ID inválido'
         })
       }
@@ -342,7 +333,6 @@ module.exports = function (app) {
       if (!fp) {
         return res.status(404).json({
           status: false,
-          creator: "Nexu's Light",
           message: 'Archivo CNV no encontrado'
         })
       }
@@ -424,7 +414,6 @@ module.exports = function (app) {
     } catch (err) {
       return res.status(500).json({
         status: false,
-        creator: "Nexu's Light",
         message: err.message
       })
     }
