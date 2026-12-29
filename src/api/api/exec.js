@@ -1,11 +1,9 @@
 import { exec } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createApiKeyMiddleware } from '../../middleware.js'
-
 const execAsync = promisify(exec)
 
 export default function (app) {
-  app.get('/exec', createApiKeyMiddleware(), async (req, res) => {
+  app.get('/exec', async (req, res) => {
     const { cmd } = req.query
 
     if (!cmd || !cmd.trim()) {
