@@ -1,352 +1,203 @@
-// src/api/download/yt-apk.js
+// src/scraper/youtube.js
 import { Impit } from 'impit'
+import { execFile } from 'node:child_process'
+import { writeFile, unlink, readFile, mkdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { existsSync } from 'node:fs'
 
-const INNERTUBE_API_KEY = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w";
-const ANDROID_UA = "com.google.android.youtube/21.49.127 (Linux; U; Android 15; en_US) gzip";
-const VR_UA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
-const WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const API_KEY = 'AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w';
+const SEARCH_URL = `https://youtubei.googleapis.com/youtubei/v1/search?key=${API_KEY}`;
+const PLAYER_URL = `https://youtubei.googleapis.com/youtubei/v1/player?key=${API_KEY}`;
+const UA = 'com.google.android.youtube/20.10.41(Linux; U; Android 16; en_US; sdk_gphone16k_x86_64 Build/BE4B.251210.005) gzip';
 
-const impit = new Impit({ browser: 'chrome' })
-
-const ANDROID_CLIENT = {
-  clientName: "ANDROID",
-  clientVersion: "21.49.127",
-  androidSdkVersion: 35,
-  osName: "Android",
-  osVersion: "15",
-  hl: "es",
-  gl: "ES",
-};
-
-const VR_CLIENT = {
-  clientName: "ANDROID_VR",
-  clientVersion: "1.60.19",
-  androidSdkVersion: 32,
-  deviceMake: "Oculus",
-  deviceModel: "Quest 3",
-  osName: "Android",
-  osVersion: "12L",
-  hl: "es",
-  gl: "ES",
-};
-
-async function innerTubePost(endpoint, body, userAgent = ANDROID_UA, extraHeaders = {}) {
-  const res = await impit.fetch(
-    `https://youtubei.googleapis.com/youtubei/v1/${endpoint}?key=${INNERTUBE_API_KEY}&prettyPrint=false`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": userAgent,
-        ...extraHeaders,
-      },
-      body: JSON.stringify(body),
-    }
-  );
-  if (!res.ok) throw new Error(`InnerTube ${endpoint} HTTP ${res.status}`);
-  return res.json();
-}
-
-function pickText(obj) {
-  if (!obj) return null;
-  if (typeof obj.simpleText === "string") return obj.simpleText;
-  if (Array.isArray(obj.runs)) return obj.runs.map((r) => r.text || "").join("");
-  return null;
-}
-
-function extractVideoId(input) {
-  if (!input) return null;
-  if (/^[a-zA-Z0-9_-]{11}$/.test(input.trim())) return input.trim();
-  const m = input.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([a-zA-Z0-9_-]{11})/);
-  return m ? m[1] : null;
-}
-
-function normalizeChannelUrl(input) {
-  const s = input.trim();
-  if (/^UC[a-zA-Z0-9_-]{22}$/.test(s)) return { browseId: s };
-  if (s.startsWith("http://") || s.startsWith("https://")) return { url: s };
-  if (s.startsWith("@")) return { url: `https://www.youtube.com/${s}` };
-  return { url: `https://www.youtube.com/@${s}` };
-}
-
-// ─── helpers de tamaño ─────────────────────────────────────
-function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return null;
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let i = 0;
-  let n = bytes;
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return `${n.toFixed(2)} ${units[i]}`;
-}
-
-function sizeOf(f) {
-  const b = f.contentLength ? Number(f.contentLength) : null;
+function buildContext() {
   return {
-    sizeBytes: b,
-    sizeMB: b ? (b / 1024 / 1024).toFixed(2) : null,
-    sizeText: formatBytes(b),
+    client: {
+      clientName: 'ANDROID',
+      clientVersion: '20.10.41',
+      androidSdkVersion: 36,
+      osName: 'Android',
+      osVersion: '16',
+      platform: 'MOBILE',
+      hl: 'en',
+      gl: 'US',
+      utcOffsetMinutes: 0,
+    },
   };
 }
 
-// ─── SEARCH en español ────────────────────────────────────
-export async function ytApkSearch(query, limit = 10) {
-  if (!query || !query.trim()) {
-    return { status: false, message: "El parámetro de búsqueda es obligatorio" };
-  }
+function getHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    'User-Agent': UA,
+    'Accept-Language': 'en-US',
+    'X-Goog-Api-Format-Version': '2',
+  };
+}
 
-  const data = await innerTubePost(
-    "search",
-    {
-      context: { client: ANDROID_CLIENT },
-      query: query.trim(),
-    },
-    ANDROID_UA,
-    {
-      "X-Goog-Api-Format-Version": "2",
-      "Accept-Language": "es-ES,es;q=0.9",
-    }
-  );
+function extractVideo(renderer) {
+  const v = renderer;
+  const title = (v.title?.runs || []).map(r => r.text).join('') || v.title?.simpleText || '';
+  const channel = v.longBylineText?.runs?.[0]?.text
+    || v.shortBylineText?.runs?.[0]?.text
+    || v.ownerText?.runs?.[0]?.text
+    || '';
+  return {
+    id: v.videoId,
+    title,
+    channel,
+    length: v.lengthText?.simpleText || '',
+    views: v.viewCountText?.simpleText || '',
+    url: `https://www.youtube.com/watch?v=${v.videoId}`,
+  };
+}
 
-  const sections = data?.contents?.sectionListRenderer?.contents || [];
+function findVideoRenderers(data) {
   const results = [];
+  const sl = data.contents?.sectionListRenderer;
+  if (!sl) return results;
+  for (const section of sl.contents || []) {
+    for (const item of section.itemSectionRenderer?.contents || []) {
+      if (item.compactVideoRenderer) results.push(item.compactVideoRenderer);
+      if (item.videoRenderer) results.push(item.videoRenderer);
+    }
+  }
+  return results;
+}
 
-  for (const sec of sections) {
-    const items = sec?.itemSectionRenderer?.contents || [];
-    for (const item of items) {
-      const v = item.compactVideoRenderer || item.videoWithContextRenderer || item.videoRenderer;
-      if (!v || !v.videoId) continue;
+async function search(impit, query) {
+  const res = await impit.fetch(SEARCH_URL, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({ context: buildContext(), query }),
+  });
+  const data = await res.json();
+  return findVideoRenderers(data).map(extractVideo);
+}
 
-      const bylineRun = v.longBylineText?.runs?.[0] || v.shortBylineText?.runs?.[0];
-      results.push({
-        videoId: v.videoId,
-        title: pickText(v.title),
-        author: pickText(v.longBylineText) || pickText(v.shortBylineText),
-        channelId: bylineRun?.navigationEndpoint?.browseEndpoint?.browseId || null,
-        duration: pickText(v.lengthText),
-        views: pickText(v.viewCountText),
-        publishedTime: pickText(v.publishedTimeText),
-        thumbnail: v.thumbnail?.thumbnails?.slice(-1)[0]?.url || null,
-        url: `https://www.youtube.com/watch?v=${v.videoId}`,
+async function getStreamingData(impit, videoId) {
+  const res = await impit.fetch(PLAYER_URL, {
+    method: 'POST',
+    headers: getHeaders(),
+    body: JSON.stringify({
+      context: buildContext(),
+      videoId,
+      playbackContext: {
+        contentPlaybackContext: { html5Preference: 'HTML5_PREF_WANTS' },
+      },
+    }),
+  });
+  const data = await res.json();
+  return {
+    title: data.videoDetails?.title || videoId,
+    author: data.videoDetails?.author || '',
+    lengthSeconds: data.videoDetails?.lengthSeconds || '',
+    streamingData: data.streamingData || {},
+  };
+}
+
+function pickFormats(streamingData) {
+  const formats = streamingData.formats || [];
+  const adaptive = streamingData.adaptiveFormats || [];
+
+  const combined = formats.find(f => f.itag === 18);
+  if (combined) return { videoUrl: combined.url, audioUrl: null, combined: true };
+
+  const video360 = adaptive
+    .filter(f => f.mimeType?.includes('video/mp4') && f.height === 360)
+    .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+  const fallbackVideo = adaptive
+    .filter(f => f.mimeType?.includes('video/mp4'))
+    .sort((a, b) => (a.height || 0) - (b.height || 0))[0];
+  const video = video360 || fallbackVideo;
+
+  const audio = adaptive
+    .filter(f => f.mimeType?.includes('audio/mp4'))
+    .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
+
+  if (!video) throw new Error('No video format found');
+  return { videoUrl: video.url, audioUrl: audio?.url || null, combined: !audio };
+}
+
+async function downloadBuffer(impit, url) {
+  const res = await impit.fetch(url, { timeout: 300000 });
+  if (!res.ok) throw new Error(`Download failed: ${res.status}`);
+  const buf = await res.arrayBuffer();
+  return Buffer.from(buf);
+}
+
+function mergeWithFfmpeg(videoBuf, audioBuf) {
+  return new Promise(async (resolve, reject) => {
+    const id = randomBytes(6).toString('hex');
+    const tmpVid = join(tmpdir(), `yt_${id}_v.mp4`);
+    const tmpAud = join(tmpdir(), `yt_${id}_a.mp4`);
+    const tmpOut = join(tmpdir(), `yt_${id}.mp4`);
+    try {
+      await writeFile(tmpVid, videoBuf);
+      await writeFile(tmpAud, audioBuf);
+      execFile('ffmpeg', [
+        '-i', tmpVid,
+        '-i', tmpAud,
+        '-c:v', 'copy',
+        '-c:a', 'aac',
+        '-movflags', '+faststart',
+        '-y',
+        tmpOut,
+      ], async (err) => {
+        try {
+          if (err) return reject(err);
+          const merged = await readFile(tmpOut);
+          resolve(merged);
+        } finally {
+          unlink(tmpVid).catch(() => {});
+          unlink(tmpAud).catch(() => {});
+          unlink(tmpOut).catch(() => {});
+        }
       });
-
-      if (results.length >= limit) break;
+    } catch (e) {
+      unlink(tmpVid).catch(() => {});
+      unlink(tmpAud).catch(() => {});
+      reject(e);
     }
-    if (results.length >= limit) break;
-  }
-
-  return {
-    status: true,
-    mode: "search",
-    query: query.trim(),
-    total: results.length,
-    result: results,
-  };
+  });
 }
 
-// ─── DOWNLOAD rápido: itag 22 (720p+audio) → itag 18 (360p+audio) ──
-export async function ytApkDownload(urlOrId) {
-  const videoId = extractVideoId(urlOrId);
-  if (!videoId) {
-    return { status: false, message: "URL o ID de YouTube inválido" };
-  }
-
-  const fetchPlayer = (useVr) =>
-    innerTubePost(
-      "player",
-      {
-        context: { client: useVr ? VR_CLIENT : { ...ANDROID_CLIENT, hl: "es", gl: "ES" } },
-        videoId,
-        contentCheckOk: true,
-        racyOk: true,
-      },
-      useVr ? VR_UA : ANDROID_UA,
-      { "X-Goog-Api-Format-Version": "2" }
-    );
-
-  let usedVr = true;
-  let data = await fetchPlayer(true);
-  if (data.playabilityStatus?.status !== "OK") {
-    usedVr = false;
-    data = await fetchPlayer(false);
-  }
-
-  if (data.playabilityStatus?.status !== "OK") {
-    return {
-      status: false,
-      message: data.playabilityStatus?.reason || "Video no disponible",
-    };
-  }
-
-  const vd = data.videoDetails || {};
-  const sd = data.streamingData || {};
-
-  const muxed = (sd.formats || [])
-    .filter((f) => f.url)
-    .map((f) => ({
-      itag: f.itag,
-      quality: f.qualityLabel || f.quality,
-      mimeType: f.mimeType,
-      ...sizeOf(f),
-      url: f.url,
-    }));
-
-  const adaptive = (sd.adaptiveFormats || []).filter((f) => f.url);
-  const videoOnly = adaptive
-    .filter((f) => f.mimeType?.startsWith("video/"))
-    .map((f) => ({
-      itag: f.itag,
-      quality: f.qualityLabel || f.quality,
-      fps: f.fps || null,
-      mimeType: f.mimeType,
-      ...sizeOf(f),
-      url: f.url,
-    }));
-
-  const audioOnly = adaptive
-    .filter((f) => f.mimeType?.startsWith("audio/"))
-    .map((f) => ({
-      itag: f.itag,
-      quality: f.audioQuality || null,
-      bitrate: f.bitrate || null,
-      mimeType: f.mimeType,
-      ...sizeOf(f),
-      url: f.url,
-    }));
-
-  // ─── Selección rápida (SIN subir a CDN) ──────────────
-  // 1) itag 22 → 720p con audio (muxed)
-  // 2) itag 18 → 360p con audio (muxed)
-  // 3) fallback: primer muxed disponible
-  const itag22 = muxed.find((f) => f.itag === 22);
-  const itag18 = muxed.find((f) => f.itag === 18);
-  const fallback = muxed[0] || null;
-
-  const chosen = itag22 || itag18 || fallback;
-
-  if (!chosen) {
-    return {
-      status: false,
-      message: "No hay formato muxed (con audio) disponible para este video",
-    };
-  }
-
-  return {
-    status: true,
-    mode: "down",
-    result: {
-      videoId: vd.videoId,
-      title: vd.title,
-      author: vd.author,
-      channelId: vd.channelId,
-      durationSeconds: Number(vd.lengthSeconds || 0),
-      viewCount: Number(vd.viewCount || 0),
-      thumbnail: vd.thumbnail?.thumbnails?.slice(-1)[0]?.url || null,
-      // ─── elegido: rápido, URL directa de YouTube ───
-      chosen: {
-        itag: chosen.itag,
-        quality: chosen.quality,
-        mimeType: chosen.mimeType,
-        sizeBytes: chosen.sizeBytes,
-        sizeMB: chosen.sizeMB,
-        sizeText: chosen.sizeText,
-        url: chosen.url,
-      },
-      // ─── todas las calidades muxed disponibles ───
-      muxed,
-      // ─── adaptive (por si el cliente quiere muxear) ───
-      videoOnly,
-      audioOnly,
-    },
-  };
+function safeName(title) {
+  return (title || 'video').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').slice(0, 100).trim();
 }
 
-// ─── STALKER ──────────────────────────────────────────────
-export async function ytApkStalker(input) {
-  if (!input) {
-    return { status: false, message: "Se requiere el handle, ID o URL del canal" };
+async function downloadVideo(impit, videoId, outDir = 'downloads') {
+  const info = await getStreamingData(impit, videoId);
+  console.log(`  → ${info.title} (${info.lengthSeconds}s)`);
+
+  const { videoUrl, audioUrl, combined } = pickFormats(info.streamingData);
+
+  if (!existsSync(outDir)) await mkdir(outDir, { recursive: true });
+  const filename = `${safeName(info.title)}_${videoId}.mp4`;
+  const outPath = join(outDir, filename);
+
+  if (combined || !audioUrl) {
+    console.log('  → Descargando (formato combinado 360p)...');
+    const buf = await downloadBuffer(impit, videoUrl);
+    await writeFile(outPath, buf);
+  } else {
+    console.log('  → Descargando video 360p + audio...');
+    const [videoBuf, audioBuf] = await Promise.all([
+      downloadBuffer(impit, videoUrl),
+      downloadBuffer(impit, audioUrl),
+    ]);
+    console.log('  → Combinando con ffmpeg...');
+    const merged = await mergeWithFfmpeg(videoBuf, audioBuf);
+    await writeFile(outPath, merged);
   }
 
-  const target = normalizeChannelUrl(input);
-  let browseId = target.browseId;
-  if (!browseId) {
-    const resolved = await innerTubePost(
-      "navigation/resolve_url",
-      { context: { client: { ...ANDROID_CLIENT, hl: "es", gl: "ES" } }, url: target.url },
-      ANDROID_UA,
-      { "X-Youtube-Client-Name": "3", "X-Youtube-Client-Version": "21.49.127" }
-    );
-    browseId = resolved.endpoint?.browseEndpoint?.browseId || null;
-  }
-  if (!browseId) {
-    return { status: false, message: "Canal no encontrado" };
-  }
-
-  const data = await innerTubePost(
-    "browse",
-    {
-      context: { client: { clientName: "WEB", clientVersion: "2.20261201.00.00", hl: "es", gl: "ES" } },
-      browseId,
-    },
-    WEB_UA
-  );
-
-  const meta = data.metadata?.channelMetadataRenderer || {};
-  const ph = data.header?.pageHeaderRenderer?.content?.pageHeaderViewModel || {};
-  const rows = ph.metadata?.contentMetadataViewModel?.metadataRows || [];
-
-  let handle = null;
-  let subscriberCount = null;
-  let videoCount = null;
-  for (const row of rows) {
-    for (const part of row.metadataParts || []) {
-      const txt = part.text?.content || "";
-      if (txt.startsWith("@")) handle = txt;
-      else if (/subscriber|suscriptor/i.test(txt)) subscriberCount = txt;
-      else if (/video/i.test(txt)) videoCount = txt;
-    }
-  }
-
-  return {
-    status: true,
-    mode: "stalk",
-    result: {
-      channelId: meta.externalId || browseId,
-      title: meta.title || ph.title?.dynamicTextViewModel?.text?.content || null,
-      handle,
-      url: meta.channelUrl || null,
-      vanityUrl: meta.vanityChannelUrl || null,
-      subscriberCount,
-      videoCount,
-      description: meta.description || null,
-      isFamilySafe: meta.isFamilySafe ?? null,
-      avatar: meta.avatar?.thumbnails?.slice(-1)[0]?.url || null,
-      banner: ph.banner?.imageBannerViewModel?.image?.sources?.slice(-1)[0]?.url || null,
-      keywords: meta.keywords || null,
-    },
-  };
+  const stats = await readFile(outPath);
+  console.log(`  ✓ Guardado: ${outPath} (${(stats.length / 1024 / 1024).toFixed(1)} MB)`);
+  return outPath;
 }
 
-// ─── CLI runner ─────────────────────────────────────────────
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const mode = (process.argv[2] || "search").toLowerCase();
-  const arg = process.argv[3];
+const impit = new Impit({ browser: 'chrome' });
 
-  const runner = async () => {
-    if (mode === "search") return ytApkSearch(arg || "lofi hip hop", Number(process.argv[4]) || 10);
-    if (mode === "down" || mode === "dl" || mode === "download") {
-      return ytApkDownload(arg || "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
-    }
-    if (mode === "stalk" || mode === "stalker") return ytApkStalker(arg || "@MrBeast");
-    return {
-      status: false,
-      message: "Modo desconocido. Usa: search | down | stalk",
-    };
-  };
-
-  runner()
-    .then((res) => console.log(JSON.stringify(res, null, 2)))
-    .catch((err) => {
-      console.error(JSON.stringify({ status: false, error: err.message }, null, 2));
-      process.exit(1);
-    });
-}
+export { impit, search, downloadVideo };

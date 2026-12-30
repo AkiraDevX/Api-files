@@ -1,20 +1,11 @@
 // src/api/download/yt-apk.js
-import { ytApkSearch, ytApkDownload, ytApkStalker } from '../../scraper/youtube.js'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { impit, search, downloadVideo } from '../../scraper/youtube.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { pipeline } from 'node:stream/promises'
-import { Impit } from 'impit'
-
-const execFileAsync = promisify(execFile)
-const impit = new Impit({ browser: 'chrome' })
 
 const TMP = path.join(process.cwd(), 'tmp_yt')
 if (!fs.existsSync(TMP)) fs.mkdirSync(TMP, { recursive: true })
-
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 // ─── TOKENS DE DESCARGA (expiran en 2 min) ────────────────
 const TOKEN_TTL = 2 * 60 * 1000
@@ -52,54 +43,11 @@ function formatBytes(bytes) {
   return `${n.toFixed(2)} ${units[i]}`
 }
 
-// ─── DESCARGA MULTI-CONEXIÓN (8) con fallback ────────────
-const CONN = 8
-async function downloadStream(url, dest, userAgent = UA) {
-  try {
-    const head = await impit.fetch(url, { headers: { 'User-Agent': userAgent, Range: 'bytes=0-0' } })
-    const cr = head.headers.get('content-range')
-    const total = cr ? Number(cr.split('/')[1]) : 0
-    try { await head.arrayBuffer() } catch {}
-
-    if (total && cr) {
-      const fh = await fs.promises.open(dest, 'w')
-      const chunk = Math.ceil(total / CONN)
-      let ok = true
-
-      await Promise.all(Array.from({ length: CONN }, async (_, i) => {
-        const s0 = i * chunk
-        const e0 = Math.min(s0 + chunk - 1, total - 1)
-        if (s0 > e0) return
-        const r = await impit.fetch(url, {
-          headers: { 'User-Agent': userAgent, Range: `bytes=${s0}-${e0}` }
-        })
-        if (!r.ok) { ok = false; return }
-        const buf = Buffer.from(await r.arrayBuffer())
-        if (!buf.length) { ok = false; return }
-        await fh.write(buf, 0, buf.length, s0)
-      }))
-
-      await fh.close()
-      const sz = fs.statSync(dest).size
-      if (ok && sz >= total * 0.9) return sz
-    }
-  } catch {}
-
-  // fallback: descarga normal
-  const res = await impit.fetch(url, { headers: { 'User-Agent': userAgent } })
-  if (!res.ok) throw new Error(`Descarga HTTP ${res.status}`)
-  const buffer = Buffer.from(await res.arrayBuffer())
-  fs.writeFileSync(dest, buffer)
-  return buffer.length
-}
-
-async function muxWithFfmpeg(videoPath, audioPath, outPath) {
-  await execFileAsync('ffmpeg', [
-    '-y', '-i', videoPath, '-i', audioPath,
-    '-c', 'copy', '-movflags', '+faststart', outPath
-  ], { maxBuffer: 1024 * 1024 * 50 })
-  if (!fs.existsSync(outPath)) throw new Error('ffmpeg no generó el archivo')
-  return fs.statSync(outPath).size
+function extractVideoId(input) {
+  if (!input) return null
+  if (/^[a-zA-Z0-9_-]{11}$/.test(input.trim())) return input.trim()
+  const m = input.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([a-zA-Z0-9_-]{11})/)
+  return m ? m[1] : null
 }
 
 export default function (app) {
@@ -109,8 +57,17 @@ export default function (app) {
     try {
       const { q, limit } = req.query
       if (!q) return res.status(400).json({ status: false, message: 'Falta el parámetro ?q=' })
-      const data = await ytApkSearch(String(q), Number(limit) || 10)
-      return res.json(data)
+
+      const results = await search(impit, String(q))
+      const limited = results.slice(0, Number(limit) || 10)
+
+      return res.json({
+        status: true,
+        mode: 'search',
+        query: String(q),
+        total: limited.length,
+        result: limited
+      })
     } catch (err) {
       return res.status(500).json({ status: false, message: err.message })
     }
@@ -126,131 +83,39 @@ export default function (app) {
         return res.status(400).json({ status: false, message: 'Falta el parámetro ?url= o ?id=' })
       }
 
+      const videoId = extractVideoId(String(target))
+      if (!videoId) {
+        return res.status(400).json({ status: false, message: 'URL o ID de YouTube inválido' })
+      }
+
       const q = String(quality).toLowerCase().replace(/p$/, '')
-      const data = await ytApkDownload(String(target))
 
-      if (!data.status) return res.status(400).json(data)
+      // ─── descarga con el scraper (guarda en downloads/) ─
+      const outPath = await downloadVideo(impit, videoId, TMP)
+      const filename = path.basename(outPath)
+      const size = fs.statSync(outPath).size
 
-      const r = data.result
-      const available = (r.videoOnly || [])
-        .filter(f => f.mimeType?.includes('avc1'))
-        .map(f => f.quality)
+      // ─── token de 2 min ────────────────────────────────
+      const token = createToken(filename)
+      const dlUrl = `${req.protocol}://${req.get('host')}/api/yt/file/${token}`
 
-      // ─── 360p: directo itag 18 (ya trae audio) ─────────
-      if (q === '360') {
-        const itag18 = (r.muxed || []).find(f => f.itag === 18)
-        if (!itag18) {
-          return res.status(404).json({
-            status: false,
-            message: 'No hay itag 18 (360p con audio) para este video',
-            availableQualities: available
-          })
-        }
-
-        // descargamos el itag 18 a tmp para servir con token
-        const filename = `${r.videoId}_360p.mp4`
-        const outPath = path.join(TMP, filename)
-
-        if (!fs.existsSync(outPath)) {
-          await downloadStream(itag18.url, outPath)
-        }
-
-        const size = fs.statSync(outPath).size
-        const token = createToken(filename)
-        const dlUrl = `${req.protocol}://${req.get('host')}/api/yt/file/${token}`
-
-        return res.json({
-          status: true,
-          mode: 'down',
-          quality: '360p',
-          result: {
-            videoId: r.videoId,
-            title: r.title,
-            author: r.author,
-            thumbnail: r.thumbnail,
-            durationSeconds: r.durationSeconds,
-            viewCount: r.viewCount,
-            quality: '360p',
-            sizeBytes: size,
-            sizeMB: (size / 1024 / 1024).toFixed(2),
-            sizeText: formatBytes(size),
-            token,
-            expiresIn: '2m',
-            expiresAt: Date.now() + TOKEN_TTL,
-            dl: dlUrl,
-            availableQualities: available
-          }
-        })
-      }
-
-      // ─── otras calidades: ffmpeg ───────────────────────
-      const targetVideo = (r.videoOnly || []).find(
-        f => f.mimeType?.includes('avc1') && (f.quality || '').toLowerCase() === `${q}p`
-      )
-
-      if (!targetVideo) {
-        return res.status(404).json({
-          status: false,
-          message: `Calidad ${q}p no disponible en MP4`,
-          availableQualities: available
-        })
-      }
-
-      const audio = (r.audioOnly || []).find(f => f.itag === 139)
-        || (r.audioOnly || []).sort((a, b) => (a.bitrate || 0) - (b.bitrate || 0))[0]
-
-      if (!audio) {
-        return res.status(404).json({
-          status: false,
-          message: 'No hay audio disponible para muxear',
-          availableQualities: available
-        })
-      }
-
-      const tmpId = crypto.randomBytes(8).toString('hex')
-      const videoPath = path.join(TMP, `${tmpId}_video.mp4`)
-      const audioPath = path.join(TMP, `${tmpId}_audio.m4a`)
-      const outPath = path.join(TMP, `${r.videoId}_${q}p.mp4`)
-
-      try {
-        await downloadStream(targetVideo.url, videoPath)
-        await downloadStream(audio.url, audioPath)
-        const size = await muxWithFfmpeg(videoPath, audioPath, outPath)
-
-        const token = createToken(path.basename(outPath))
-        const dlUrl = `${req.protocol}://${req.get('host')}/api/yt/file/${token}`
-
-        return res.json({
-          status: true,
-          mode: 'down',
+      return res.json({
+        status: true,
+        mode: 'down',
+        quality: `${q}p`,
+        result: {
+          videoId,
           quality: `${q}p`,
-          result: {
-            videoId: r.videoId,
-            title: r.title,
-            author: r.author,
-            thumbnail: r.thumbnail,
-            durationSeconds: r.durationSeconds,
-            viewCount: r.viewCount,
-            quality: `${q}p`,
-            videoItag: targetVideo.itag,
-            audioItag: audio.itag,
-            sizeBytes: size,
-            sizeMB: (size / 1024 / 1024).toFixed(2),
-            sizeText: formatBytes(size),
-            muxed: true,
-            ffmpeg: true,
-            token,
-            expiresIn: '2m',
-            expiresAt: Date.now() + TOKEN_TTL,
-            dl: dlUrl,
-            availableQualities: available
-          }
-        })
-      } finally {
-        for (const p of [videoPath, audioPath]) {
-          if (fs.existsSync(p)) fs.unlinkSync(p)
+          filename,
+          sizeBytes: size,
+          sizeMB: (size / 1024 / 1024).toFixed(2),
+          sizeText: formatBytes(size),
+          token,
+          expiresIn: '2m',
+          expiresAt: Date.now() + TOKEN_TTL,
+          dl: dlUrl
         }
-      }
+      })
 
     } catch (err) {
       return res.status(500).json({ status: false, message: err.message })
@@ -300,24 +165,12 @@ export default function (app) {
     }
   })
 
-  // ─── STALKER ────────────────────────────────────────────
+  // ─── STALKER (no existe en el scraper actual) ──────────
   app.get('/api/yt/stalk', async (req, res) => {
-    try {
-      const { channel, id, url } = req.query
-      const target = channel || id || url
-
-      if (!target) {
-        return res.status(400).json({
-          status: false,
-          message: 'Falta el parámetro ?channel=, ?id= o ?url='
-        })
-      }
-
-      const data = await ytApkStalker(String(target))
-      return res.json(data)
-    } catch (err) {
-      return res.status(500).json({ status: false, message: err.message })
-    }
+    return res.status(501).json({
+      status: false,
+      message: 'Stalker no implementado en el scraper actual'
+    })
   })
 
 }
