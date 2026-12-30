@@ -1,8 +1,9 @@
 {
-  "name": "Test la",
+  "name": "Nexus",
   "version": "1.0",
   "description": "cloud.",
   "main": "index.js",
+  "type": "module",
   "scripts": {
     "start": "node index.js"
   },
