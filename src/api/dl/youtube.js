@@ -1,9 +1,8 @@
 // src/api/download/savenow.js
-import axios from 'axios'
 import fs from 'node:fs'
 import path from 'node:path'
-import http from 'node:http'
-import https from 'node:https'
+import { Readable } from 'node:stream'
+import { Impit } from 'impit'
 
 const BASE = 'https://p.savenow.to'
 const APIKEY = 'dfcb6d76f2f6a9894gjkege8a4ab232222'
@@ -33,20 +32,18 @@ const HEADERS = {
   Origin: 'https://y2down.cc'
 }
 
-const client = axios.create({
-  timeout: 300000,
-  maxContentLength: Infinity,
-  maxBodyLength: Infinity,
-  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 64 }),
-  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 64 }),
-  validateStatus: () => true
+// ─── impit client ────────────────────────────────────────────
+const impit = new Impit({
+  browser: 'firefox',
+  ignoreTlsErrors: true
 })
+// ─────────────────────────────────────────────────────────────
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 // ─── CACHE 1h ────────────────────────────────────────────────
-const CACHE_TTL = 60 * 60 * 1000 // 1 hora
-const cache = new Map() // key: id|format → { data, ts }
+const CACHE_TTL = 60 * 60 * 1000
+const cache = new Map()
 
 function cacheGet(key) {
   const entry = cache.get(key)
@@ -62,7 +59,6 @@ function cacheSet(key, data) {
   cache.set(key, { data, ts: Date.now() })
 }
 
-// limpia entradas expiradas cada 10 min
 setInterval(() => {
   const now = Date.now()
   for (const [k, v] of cache) {
@@ -120,17 +116,9 @@ function getMime(format) {
   return types[ext] || 'application/octet-stream'
 }
 
-function safeName(name) {
-  return String(name || 'video')
-    .replace(/[\\/:*?"<>|]/g, '')
-    .trim()
-    .slice(0, 80) || 'video'
-}
-
-// slug tipo "hola_remix_720p" — minúsculas, espacios/símbolos → _
 function slugName(title, quality, type) {
   const base = String(title || 'video')
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '') // quita tildes
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
@@ -139,20 +127,34 @@ function slugName(title, quality, type) {
   return `${base}_${q}_${type}`
 }
 
+// ─── API calls con impit ─────────────────────────────────────
+
 async function initialize(url, format) {
   const params = new URLSearchParams({ format, url, apikey: APIKEY })
   if (format === 'mp3') params.set('audio_quality', '320')
 
-  const r = await client.get(`${BASE}/api/v2/download?${params}`, { headers: HEADERS })
-  if (r.status < 200 || r.status >= 300) throw new Error(`Init HTTP ${r.status}: ${JSON.stringify(r.data)}`)
-  if (!r.data?.success || !r.data?.id) throw new Error(r.data?.message || JSON.stringify(r.data))
-  return r.data
+  const r = await impit.fetch(`${BASE}/api/v2/download?${params}`, {
+    headers: HEADERS
+  })
+
+  let data
+  try {
+    data = await r.json()
+  } catch {
+    data = null
+  }
+
+  if (!r.ok) throw new Error(`Init HTTP ${r.status}: ${JSON.stringify(data)}`)
+  if (!data?.success || !data?.id) throw new Error(data?.message || JSON.stringify(data))
+  return data
 }
 
 async function getProgress(id) {
-  const r = await client.get(`${BASE}/api/progress?id=${encodeURIComponent(id)}`, { headers: HEADERS })
-  if (r.status < 200 || r.status >= 300) throw new Error(`Progress HTTP ${r.status}`)
-  return r.data || {}
+  const r = await impit.fetch(`${BASE}/api/progress?id=${encodeURIComponent(id)}`, {
+    headers: HEADERS
+  })
+  if (!r.ok) throw new Error(`Progress HTTP ${r.status}`)
+  return await r.json()
 }
 
 async function resolveDownload(id) {
@@ -169,24 +171,23 @@ async function resolveDownload(id) {
 }
 
 async function downloadFile(url, dest) {
-  const r = await client.get(url, {
-    responseType: 'stream',
+  const r = await impit.fetch(url, {
     headers: { 'User-Agent': HEADERS['User-Agent'], Accept: '*/*' }
   })
-  if (r.status < 200 || r.status >= 300) {
-    r.data.destroy()
-    throw new Error(`Download HTTP ${r.status}`)
-  }
+  if (!r.ok) throw new Error(`Download HTTP ${r.status}`)
+
   await new Promise((resolve, reject) => {
     const writer = fs.createWriteStream(dest)
-    r.data.pipe(writer)
+    const readable = Readable.fromWeb(r.body)
+    readable.pipe(writer)
     writer.on('finish', resolve)
     writer.on('error', reject)
-    r.data.on('error', reject)
+    readable.on('error', reject)
   }).catch(err => {
     if (fs.existsSync(dest)) fs.unlinkSync(dest)
     throw err
   })
+
   const size = fs.statSync(dest).size
   if (!size) { fs.unlinkSync(dest); throw new Error('Archivo vacío') }
   return size
@@ -221,7 +222,6 @@ export default function (app) {
       const cached = cacheGet(cacheKey)
 
       if (cached) {
-        // si el archivo sigue en tmp, devolvemos cache
         const cachedPath = path.join(TMP, cached.filename)
         if (fs.existsSync(cachedPath)) {
           return res.json({
@@ -230,7 +230,6 @@ export default function (app) {
             data: cached
           })
         }
-        // si no existe el archivo, borramos cache y regeneramos
         cache.delete(cacheKey)
       }
       // ────────────────────────────────────────────────────
@@ -246,16 +245,13 @@ export default function (app) {
       const type = AUDIO_FORMATS.includes(selected.toLowerCase()) ? 'audio' : 'video'
       const quality = type === 'audio' ? selected.toUpperCase() : `${selected}p`
 
-      // filename tipo "hola_remix_720p" / "hola_remix_MP3_audio"
       const slug = slugName(title, quality, type)
       const filename = `${slug}.${ext}`
 
       dest = path.join(TMP, filename)
       const size = await downloadFile(progress.download_url, dest)
 
-      // ─── limpiar tmp (dejando solo el archivo recién creado) ───
       clearTmp(filename)
-      // ───────────────────────────────────────────────────────────
 
       const payload = {
         title,
@@ -272,7 +268,6 @@ export default function (app) {
         dl: `${req.protocol}://${req.get('host')}/stream/${encodeURIComponent(filename)}`
       }
 
-      // ─── guardar en cache 1h ───
       cacheSet(cacheKey, payload)
 
       return res.json({
